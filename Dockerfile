@@ -1,11 +1,13 @@
 FROM python:3.13-alpine
 
-RUN adduser -D appuser
+RUN apk upgrade --no-cache \
+    && adduser -D appuser
 
 WORKDIR /app
 COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
-    && pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir -r requirements.txt \
+    && pip uninstall -y pip \
+    && rm -rf /usr/local/lib/python3.13/ensurepip
 
 COPY --chown=appuser:appuser app.py .
 USER appuser
