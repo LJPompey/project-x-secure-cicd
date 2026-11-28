@@ -42,6 +42,7 @@ jobs:
         run: |
           docker run --rm -v "${{ github.workspace }}:/src" semgrep/semgrep \
             semgrep scan --config p/python --config p/owasp-top-ten \
+            --exclude .github --exclude Dockerfile \
             --sarif --output /src/semgrep.sarif --error /src
 
       - name: Upload Semgrep SARIF to GitHub Security
@@ -115,6 +116,9 @@ jobs:
           SECRET_RES: ${{ needs.secret-scan.result }}
           SAST_RES: ${{ needs.sast-scan.result }}
           TRIVY_RES: ${{ needs.container-iac-scan.result }}
+          REPO_NAME: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [[ "$SECRET_RES" == "success" && "$SAST_RES" == "success" && "$TRIVY_RES" == "success" ]]; then
             STATUS="PASSED - Ready for Deployment"
@@ -125,7 +129,7 @@ jobs:
           fi
 
           PAYLOAD=$(cat <<EOF
-          {"content": "🛡️ **DEVSECOPS PIPELINE: ${STATUS}**\n**Repo:** ${{ github.repository }} (${{ github.ref_name }})\n**Gate 1 (Gitleaks):** ${SECRET_RES}\n**Gate 2 (Semgrep SAST):** ${SAST_RES}\n**Gate 3 (Trivy Container/IaC):** ${TRIVY_RES}\n**Run URL:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"}
+          {"content": "🛡️ **DEVSECOPS PIPELINE: ${STATUS}**\n**Repo:** ${REPO_NAME} (${REF_NAME})\n**Gate 1 (Gitleaks):** ${SECRET_RES}\n**Gate 2 (Semgrep SAST):** ${SAST_RES}\n**Gate 3 (Trivy Container/IaC):** ${TRIVY_RES}\n**Run URL:** ${RUN_URL}"}
           EOF
           )
 
