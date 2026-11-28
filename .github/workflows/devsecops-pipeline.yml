@@ -1,0 +1,139 @@
+name: Secure CI/CD DevSecOps Pipeline
+
+on:
+  push:
+    branches: [ "main", "feature/*" ]
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  # ==========================================
+  # GATE 1: Secret Scanning (Gitleaks)
+  # ==========================================
+  secret-scan:
+    name: "Gate 1: Secret Scanning (Gitleaks)"
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks Secret Scanner
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ==========================================
+  # GATE 2: SAST Code Analysis (Semgrep CE)
+  # ==========================================
+  sast-scan:
+    name: "Gate 2: SAST Analysis (Semgrep)"
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Run Semgrep Community Edition
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/src" semgrep/semgrep \
+            semgrep scan --config p/python --config p/owasp-top-ten \
+            --exclude .github --exclude Dockerfile \
+            --sarif --output /src/semgrep.sarif --error /src
+
+      - name: Upload Semgrep SARIF to GitHub Security
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('semgrep.sarif') != ''
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep-sast
+
+  # ==========================================
+  # GATE 3: IaC & Container CVE Scan (Trivy)
+  # ==========================================
+  container-iac-scan:
+    name: "Gate 3: Container & IaC Scan (Trivy)"
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Build Docker Image
+        run: docker build -t project-x-app:${{ github.sha }} .
+
+      - name: Scan Dockerfile Misconfigurations (IaC)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'config'
+          scan-ref: '.'
+          format: 'sarif'
+          output: 'trivy-iac.sarif'
+          severity: 'CRITICAL,HIGH'
+          limit-severities-for-sarif: true
+          exit-code: '1'
+
+      - name: Upload Trivy IaC SARIF
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('trivy-iac.sarif') != ''
+        with:
+          sarif_file: trivy-iac.sarif
+          category: trivy-iac
+
+      - name: Scan Built Docker Image for CVEs
+        if: always()
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'image'
+          image-ref: 'project-x-app:${{ github.sha }}'
+          format: 'sarif'
+          output: 'trivy-image.sarif'
+          severity: 'CRITICAL,HIGH'
+          limit-severities-for-sarif: true
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Upload Trivy Image SARIF
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('trivy-image.sarif') != ''
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+  # ==========================================
+  # GATE 4: Release Gate & Discord SOC Alert
+  # ==========================================
+  security-gate-notify:
+    name: "Gate 4: Security Gate & Discord Alert"
+    runs-on: ubuntu-24.04
+    needs: [secret-scan, sast-scan, container-iac-scan]
+    if: always()
+    steps:
+      - name: Evaluate Security Gates & Notify Discord
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          SECRET_RES: ${{ needs.secret-scan.result }}
+          SAST_RES: ${{ needs.sast-scan.result }}
+          TRIVY_RES: ${{ needs.container-iac-scan.result }}
+          REPO_NAME: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ "$SECRET_RES" == "success" && "$SAST_RES" == "success" && "$TRIVY_RES" == "success" ]]; then
+            STATUS="PASSED - Ready for Deployment"
+            EXIT_CODE=0
+          else
+            STATUS="BLOCKED - Security Gate Failure"
+            EXIT_CODE=1
+          fi
+
+          PAYLOAD=$(cat <<EOF
+          {"content": "🛡️ **DEVSECOPS PIPELINE: ${STATUS}**\n**Repo:** ${REPO_NAME} (${REF_NAME})\n**Gate 1 (Gitleaks):** ${SECRET_RES}\n**Gate 2 (Semgrep SAST):** ${SAST_RES}\n**Gate 3 (Trivy Container/IaC):** ${TRIVY_RES}\n**Run URL:** ${RUN_URL}"}
+          EOF
+          )
+
+          curl -s -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$WEBHOOK_URL"
+          exit $EXIT_CODE
