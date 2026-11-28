@@ -1,7 +1,6 @@
 FROM python:3.13-alpine
 
-RUN apk update && apk upgrade --no-cache \
-    && adduser -D appuser
+RUN adduser -D appuser
 
 WORKDIR /app
 COPY requirements.txt .
